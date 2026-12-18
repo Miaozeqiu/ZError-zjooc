@@ -20,7 +20,9 @@ async function experience(runtime) {
   const refs = (await readdir(resolve(skill, 'references'))).filter(name => /^[\w-]+\.md$/.test(name)).sort().map(name => 'references/' + name)
   const paths = ['SKILL.md', 'site-graph.json', ...refs]
   const files = Object.fromEntries(await Promise.all(paths.map(async path => [path, await readFile(resolve(skill, path), 'utf8')])))
-  const icon = { path: website.icon, dataUrl: 'data:image/png;base64,' + (await readFile(resolve(skill, website.icon))).toString('base64') }
+  const bytes = await readFile(resolve(skill, website.icon))
+  const mime = bytes.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0])) ? 'image/x-icon' : 'image/png'
+  const icon = { path: website.icon, dataUrl: 'data:' + mime + ';base64,' + bytes.toString('base64') }
   const data = { website, files, icon, runtime }
   return { ...data, revision: digest(JSON.stringify(data)) }
 }

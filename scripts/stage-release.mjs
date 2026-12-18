@@ -16,6 +16,7 @@ for (const [id, path] of packages) {
   // Reuse the same self-contained snapshot as HTTP development, pinned to the source commit.
   const snapshot = JSON.parse(await readFile(resolve(root, 'dist', path), 'utf8'))
   assert.equal(snapshot.website.id, id)
+  if (snapshot.website.icon.endsWith('.ico')) assert.ok(snapshot.icon.dataUrl.startsWith('data:image/x-icon;base64,'))
   assert.equal(snapshot.runtime.apiVersion, 2)
   assert.ok(snapshot.runtime.tools.length && snapshot.files['SKILL.md'] && snapshot.files['site-graph.json'])
   const asset = path === 'experience.json' ? path : id + '.experience.json'
