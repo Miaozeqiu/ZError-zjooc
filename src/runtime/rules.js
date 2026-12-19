@@ -8,6 +8,10 @@ export const login = {
   captcha: '.login_box .forms.code input[name=captchaCode]',
 }
 export const catalog = {
+  discover: { host: 'www.zjooc.cn', path: '^/course/?$', rows: '.course-list-content .front-mainss > ul > li > a',
+    heading: '.status > p:first-child > span[title]', next: '.course-list-content .jxel-pagination .btn-next' },
+  course_info: { host: 'www.zjooc.cn', path: '^/course/[a-zA-Z0-9_-]+/?$', rows: '.course-detail .detail-base-info .right',
+    heading: 'h5', inspectOnly: true },
   // 学生课程列表已在真实页面核对；只点击卡片内的“进入学习”，不点击退出或证书按钮。
   courses: { path: '^/(?:ucenter|usercenter)/student/course/build/list/?$', rows: '.main_list .list-item01',
     heading: '.list_fr > .first > h6', open: '.list_fr button.el-button--primary', openText: '进入学习',

@@ -3,7 +3,7 @@ import { questions as rules, paperForURL } from './rules.js'
 import { paperMetadata, publishBatch } from './paper.js'
 const selected = node => node.checked || node.attributes['aria-checked'] === 'true' || new RegExp(rules.selectedClass).test(node.attributes.class)
 const normalize = text => text.replace(/\s+/g, ' ').trim()
-export function* readQuestion(document, row, paper) {
+export function* readQuestion(document, row, paper, includeReview = true) {
   const heading = yield* nodes(document, child(row, rules.heading), 2)
   const stemNodes = rules.stem ? yield* nodes(document, child(row, rules.stem), 2) : []
   let stem = (stemNodes[0]?.text || heading[0]?.text || '').trim()
@@ -22,15 +22,18 @@ export function* readQuestion(document, row, paper) {
   const optionPage = yield* query(document, child(row, rules.options), 16)
   const rawOptions = optionPage.nodes
   const controls = yield* nodes(document, child(row, 'input, [aria-checked], .num_option, .before'), 40)
+  const bodies = rules.choiceText && rawOptions.length
+    ? yield* query(document, child(row, rules.options) + ' ' + rules.choiceText, 40) : null
   const options = []; let optionTooLong = false
   for (const node of rawOptions) {
     const own = controls.filter(control => control.selector.startsWith(node.selector + ' > '))
     const label = own.find(control => /^[A-Z]$/.test(control.choice || ''))?.choice
       || own.find(control => /^[A-Z]$/.test(control.text.trim()))?.text.trim()
       || /^([A-Z])(?:[\s.、．)）]|$)/.exec(node.text.trim())?.[1] || String.fromCharCode(65 + options.length)
-    const body = rules.choiceText ? yield* nodes(document, child(node, rules.choiceText), 1) : []
-    if ((body[0]?.text || node.text).length > 400) optionTooLong = true
-    options.push({ key: label, text: normalize(body[0]?.text || node.text).replace(new RegExp('^' + label + '[.、．]\\s*'), '').slice(0, 400),
+    const body = bodies?.truncated ? (yield* nodes(document, child(node, rules.choiceText), 1))[0]
+      : bodies?.nodes.find(part => part.selector?.startsWith(node.selector + ' > '))
+    if ((body?.text || node.text).length > 400) optionTooLong = true
+    options.push({ key: label, text: normalize(body?.text || node.text).replace(new RegExp('^' + label + '[.、．]\\s*'), '').slice(0, 400),
       selected: selected(node) || own.some(selected), node })
   }
   const fieldPage = yield* query(document, child(row, rules.fields), 16)
@@ -51,8 +54,8 @@ export function* readQuestion(document, row, paper) {
   const unsupported = stemTooLong || optionTooLong || optionPage.truncated || fieldPage.truncated || !readable || new Set(options.map(option => option.key)).size !== options.length || !stem || visual || type === 'unknown'
     || /材料题|完形|完型|听力|简答|论述/.test(heading[0]?.text.slice(0, 100) || '')
     || (type === 'completion' ? !fields.length || options.length > 0 : options.length < 2 || options.length > 16 || fields.length > 0)
-  let review = rules.review ? yield* nodes(document, child(row, rules.review), 1) : []
-  if (rules.reviewMarker) {
+  let review = includeReview && rules.review ? yield* nodes(document, child(row, rules.review), 1) : []
+  if (review.length && rules.reviewMarker) {
     const markers = (yield* nodes(document, child(row, rules.reviewMarker), 3)).filter(node => node.visible)
     if (markers.length !== 1 || !markers[0].text.includes(rules.reviewLabel)) review = []
   }
@@ -117,17 +120,18 @@ export function* readQuestions(args) {
     questions: batch.questions.map(publicQuestion), total: Math.max(batch.paper.total, batch.paper.declared), next_offset: batch.next_offset,
   })
 }
-export function* currentQuestion(id) {
+function* currentQuestion(id, previousPaper) {
   let parts
   try { parts = JSON.parse(id) } catch { return null }
   if (!Array.isArray(parts) || parts.length !== 5 || !Number.isSafeInteger(parts[3]) || parts[3] < 1 || parts[3] > 10000) return null
   const document = (yield* documents()).find(doc => doc.frameId === parts[0] && doc.loaderId === parts[1] && doc.url === parts[2])
   const base = document && paperForURL(document.url)
   if (!base) return null
-  const [row] = yield* nodes(document, rules.rows, 1, parts[3] - 1)
+  const rows = yield* query(document, rules.rows, 1, parts[3] - 1)
+  const [row] = rows.nodes
   if (!row?.selector || !row.visible) return null
-  const rows = yield* query(document, rules.rows, 1)
-  const paper = yield* paperMetadata(document, base, rows.total), question = yield* readQuestion(document, row, paper)
+  const paper = previousPaper ? { ...previousPaper, total: rows.total } : yield* paperMetadata(document, base, rows.total)
+  const question = yield* readQuestion(document, row, paper, false)
   return question.id === id ? question : null
 }
 export function* answerQuestions(args) {
@@ -138,6 +142,7 @@ export function* answerQuestions(args) {
     if (!question) { finish('stale'); continue }
     if (!question.supported || question._paper.stage !== 'do') { finish('unsupported'); continue }
     const document = question._document
+    let after
     if (question.type === 'completion') {
       if (answer.choices?.length || !answer.blanks?.length || answer.blanks.length !== question._fields.length || answer.blanks.some(text => !text.trim() || text.length > 4000)) { finish('invalid_answer'); continue }
       if (question.actual.blanks.some((text, index) => text && text !== answer.blanks[index])) { finish('existing_answer_conflict'); continue }
@@ -148,17 +153,17 @@ export function* answerQuestions(args) {
       for (let index = 0; index < question._fields.length; index++) {
         if (!(yield* call('document.compare', { document, selector: question._fields[index].selector, text: answer.blanks[index] })).matches) verified = false
       }
-      finish(verified ? 'verified' : 'unconfirmed')
+      after = yield* currentQuestion(answer.question_id, question._paper)
+      finish(verified && after?.supported && after.actual.blanks.every((value, index) => value === answer.blanks[index]) ? 'verified' : 'unconfirmed')
     } else {
       const choices = answer.choices || [], unique = [...new Set(choices)]
       if (answer.blanks?.length || !choices.length || choices.length !== unique.length || question.type !== 'multiple' && choices.length !== 1
         || choices.some(key => !question.options.some(option => option.key === key))) { finish('invalid_answer'); continue }
       if (question.options.some(option => option.selected && !choices.includes(option.key))) { finish('existing_answer_conflict'); continue }
       for (const option of question._options) if (choices.includes(option.key) && !option.selected) yield* click(document, option.node)
-      const after = yield* currentQuestion(answer.question_id)
-      finish(after && after.options.every(option => option.selected === choices.includes(option.key)) ? 'verified' : 'unconfirmed')
+      after = yield* currentQuestion(answer.question_id, question._paper)
+      finish(after?.supported && after.options.every(option => option.selected === choices.includes(option.key)) ? 'verified' : 'unconfirmed')
     }
-    const after = yield* currentQuestion(answer.question_id)
     if (after) yield* publishBatch({ ...after._paper, total: Math.max(args.total || 0, after._paper.total, after._paper.declared, after.number) }, [{ ...after, status: items.at(-1).status === 'verified' ? 'filled' : 'unverified', source: answer.source || 'agent' }], 'result')
   }
   return result('answers_reviewed', '已逐题回读；verified 仅表示网页实填一致。未保存或交卷。', { items })

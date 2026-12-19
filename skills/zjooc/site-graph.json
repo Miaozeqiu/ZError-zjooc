@@ -9,6 +9,7 @@
   "nodes": [
     {
       "id": "login",
+      "entryUrl": "https://www.zjooc.cn/",
       "title": "登录",
       "path": "/login",
       "summary": "手机号登录。",
@@ -23,7 +24,7 @@
       "id": "course-list",
       "title": "课程列表",
       "path": "/course",
-      "summary": "我学的课。点课名进学习。",
+      "summary": "学生课程列表。将 catalog 返回的 id 传给 open_id，定位卡片内的进入学习按钮。",
       "row": 0,
       "col": 0,
       "patterns": [

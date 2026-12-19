@@ -45,7 +45,7 @@ function* observe(capture = false) {
 const challengeId = state => state.image ? JSON.stringify([state.document.frameId, state.document.loaderId, state.document.url, state.image.image_id]) : ''
 function captcha(state) {
   if (!state.image) return result('verification_unavailable', '验证码图片暂时无法读取，请刷新页面后重试。', { loggedIn: false })
-  return result('captcha', '请识别附带的验证码原图，使用同一个 captcha_id 和 captcha_code 再调用登录工具。', {
+  return result('captcha', '仅凭本次附图确认时才用同一 captcha_id 和 captcha_code 继续。若无图、无法确认或需手动验证，请原页暂停，提示用户在网页完成登录。不要执行脚本、截图、刷新或跳转。', {
     loggedIn: false, captchaImage: state.image.image, captcha_id: challengeId(state),
   })
 }

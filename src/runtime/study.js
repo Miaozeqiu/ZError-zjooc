@@ -10,9 +10,11 @@ function* chapterState() {
     let done = (yield* nodes(document, child(row, chapter.done), 1)).length > 0
     if (done && chapter.completionScope === 'tabs') {
       const tabPage = yield* query(document, chapter.tabs, 40)
-      if (tabPage.truncated) done = false
-      for (const tab of tabPage.nodes) {
-        if (!tab.disabled && !(yield* nodes(document, child(tab, chapter.done), 1)).length) { done = false; break }
+      done = !tabPage.truncated && tabPage.nodes.some(tab => tab.selector === row.selector)
+      if (done && tabPage.nodes.length > 1) {
+        const marked = yield* nodes(document, chapter.tabs + ':has(' + chapter.done + ')', 40)
+        const completed = new Set(marked.map(tab => tab.selector).filter(Boolean))
+        done = tabPage.nodes.every(tab => tab.disabled || completed.has(tab.selector))
       }
     }
     return { all, document, row, complete: done, key: stableId([document.url, row.attributes.id, row.text]) }
@@ -113,7 +115,10 @@ export function* studyFlow(args) {
         if (!media.ended) return result('watching', '媒体仍在播放，可从检查点继续等待。', { complete: false, workflowPending: true })
       }
       // A media ended event never proves platform completion.
+      const mediaUrl = state.document?.url
       yield* pause(500); state = yield* chapterState()
+      if (args.current_only && mediaUrl && state.document?.url !== mediaUrl) return result('media_interrupted', '播放后页面已切换，未确认原章节完成。', { complete: false })
+      if (state.complete && args.current_only) return result('chapter_complete', '已观察到当前章节的完成图标。', { complete: true })
       if (state.complete) continue
     }
     let readingAdvanced = false
