@@ -3,6 +3,7 @@ import { questions as rules, paperForURL } from './rules.js'
 import { paperMetadata, publishBatch } from './paper.js'
 const selected = node => node.checked || node.attributes['aria-checked'] === 'true' || new RegExp(rules.selectedClass).test(node.attributes.class)
 const normalize = text => text.replace(/\s+/g, ' ').trim()
+const documentKey = doc => stableId([doc.frameId, doc.loaderId, doc.url])
 export function* readQuestion(document, row, paper, includeReview = true) {
   const heading = yield* nodes(document, child(row, rules.heading), 2)
   const stemNodes = rules.stem ? yield* nodes(document, child(row, rules.stem), 2) : []
@@ -63,8 +64,9 @@ export function* readQuestion(document, row, paper, includeReview = true) {
   const singleNumber = paper.single && rules.singleNumber ? yield* nodes(document, rules.singleNumber, 1) : []
   const number = Number((singleNumber[0]?.text || numberNodes[0]?.text || heading[0]?.text || '').match(/^\s*(\d+)/)?.[1]) || row.index
   const publicOptions = options.map(({ node, ...option }) => option)
-  const id = JSON.stringify([document.frameId, document.loaderId, document.url, row.index,
-    stableId([number, stem, type, publicOptions.map(({ key, text }) => ({ key, text })), fields.length])])
+  // Keep long page URLs out of model messages. Rebuild both fingerprints before every write.
+  const signature = stableId([number, stem, type, publicOptions.map(({ key, text }) => ({ key, text })), fields.length])
+  const id = [row.index, documentKey(document), signature].join(':')
   return { id, number, order: paper.single ? number : row.index, stem, type, supported: !unsupported, visual,
     subject_type: type === 'multiple' && rules.alternateType && /不定项/.test(heading[0]?.text || '') ? rules.alternateType : rules.subjectTypes?.[type] || 0, options: publicOptions,
     blanks: fields.map((field, index) => ({ index: index + 1, filled: field.hasValue })),
@@ -73,6 +75,10 @@ export function* readQuestion(document, row, paper, includeReview = true) {
     _options: options, _fields: fields, _document: document, _row: row, _paper: paper }
 }
 export const publicQuestion = ({ _options, _fields, _document, _row, _paper, ...question }) => question
+export function pageInfo(batch) {
+  if (!batch.paper.single || batch.questions.length !== 1) return {}
+  return { single_page: true, current_number: batch.questions[0].number }
+}
 export function* readBatch(args) {
   const candidates = [], docs = yield* documents()
   const range = args.question_range
@@ -115,19 +121,21 @@ export function* readQuestions(args) {
   const batch = yield* readBatch(args)
   if (batch.error) return result(batch.error, '未确认唯一的当前作业或章节测验；请打开目标页面。')
   yield* publishBatch(batch.paper, batch.questions)
-  return result('questions', '仅返回本批题目及实填值；没有保存或交卷。', {
+  return result('questions', batch.paper.single ? '单题页，仅读取当前一题。next_offset=-1 不代表整份作业已完成。' : '仅返回本批题目及实填值；没有保存或交卷。', {
+    ...pageInfo(batch),
     assignment_id: batch.paper.assignmentId, title: batch.paper.title,
     questions: batch.questions.map(publicQuestion), total: Math.max(batch.paper.total, batch.paper.declared), next_offset: batch.next_offset,
   })
 }
 function* currentQuestion(id, previousPaper) {
-  let parts
-  try { parts = JSON.parse(id) } catch { return null }
-  if (!Array.isArray(parts) || parts.length !== 5 || !Number.isSafeInteger(parts[3]) || parts[3] < 1 || parts[3] > 10000) return null
-  const document = (yield* documents()).find(doc => doc.frameId === parts[0] && doc.loaderId === parts[1] && doc.url === parts[2])
+  const parts = /^([1-9]\d{0,4}):([a-f0-9]+-[a-f0-9]+):[a-f0-9]+-[a-f0-9]+$/.exec(id)
+  if (!parts || Number(parts[1]) > 10000) return null
+  const matches = (yield* documents()).filter(doc => documentKey(doc) === parts[2])
+  if (matches.length !== 1) return null
+  const document = matches[0]
   const base = document && paperForURL(document.url)
   if (!base) return null
-  const rows = yield* query(document, rules.rows, 1, parts[3] - 1)
+  const rows = yield* query(document, rules.rows, 1, Number(parts[1]) - 1)
   const [row] = rows.nodes
   if (!row?.selector || !row.visible) return null
   const paper = previousPaper ? { ...previousPaper, total: rows.total } : yield* paperMetadata(document, base, rows.total)
@@ -163,6 +171,10 @@ export function* answerQuestions(args) {
       for (const option of question._options) if (choices.includes(option.key) && !option.selected) yield* click(document, option.node)
       after = yield* currentQuestion(answer.question_id, question._paper)
       finish(after?.supported && after.options.every(option => option.selected === choices.includes(option.key)) ? 'verified' : 'unconfirmed')
+    }
+    if (after && items.at(-1).status === 'verified') {
+      items.at(-1).number = after.number
+      items.at(-1).actual = after.actual
     }
     if (after) yield* publishBatch({ ...after._paper, total: Math.max(args.total || 0, after._paper.total, after._paper.declared, after.number) }, [{ ...after, status: items.at(-1).status === 'verified' ? 'filled' : 'unverified', source: answer.source || 'agent' }], 'result')
   }

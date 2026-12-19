@@ -53,6 +53,7 @@ export function host(html, url) {
       }
       else if (op === 'knowledge.search') result = { ok: true, rows: io.bankRows, truncated: false }
       else if (op === 'model.generate') result = { ok: true, text: typeof io.modelResponse === 'function' ? io.modelResponse(args) : io.modelResponse }
+      else if (op === 'context.publish') { assert.deepEqual(args.document,check()); result = {ok:true} }
       else if (op === 'document.list') result = { ok: true, documents: [check()] }
       else if (op === 'browser.wait') { io.onWait(); result = { ok: true } }
       else if (op === 'workflow.checkpoint') { io.checkpoint = plain(args.state); result = { ok: true, checkpoint_id: 'saved' } }
@@ -83,7 +84,7 @@ export function host(html, url) {
           } else if (op === 'document.value') result = node.type === 'password' || node.hasAttribute('data-zerror-private') ? { ok: false, reason: 'private_input' } : { ok: true, value: node.value || '' }
           else if (op === 'document.compare') result = node.type === 'password' || node.hasAttribute('data-zerror-private') ? { ok: false, reason: 'private_input' } : { ok: true, matches: node.value === args.text }
           else if (op === 'document.click') { node.click(); io.onClick(node); result = { ok: true, dispatched: true } }
-          else if (op === 'document.scroll' || op === 'document.select') result = { ok: true }
+          else if (op === 'document.scroll' || op === 'document.select') result = { ok: true, nativeWheel: io.nativeWheel === true }
           else if (op === 'media.read') result = { ...state }
           else if (op === 'media.mute') { state.muted = args.muted; result = { ...state } }
           else if (op === 'media.play') { state.paused = false; result = { ...state } }

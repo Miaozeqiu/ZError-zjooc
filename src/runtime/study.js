@@ -1,28 +1,81 @@
 import { call, documents, nodes, query, one, click, pause, checkpoint, child, stableId, result, urlParts } from './host.js'
 import { chapter, viewer, discussion } from './rules.js'
 
+// The player can keep stale tab icons after the course directory has already updated.
+// Only leave an ended, explicitly selected video through the visible return control.
+function* verifyInDirectory(state, title) {
+  const doc = state.document
+  const match = urlParts(doc.url).path.match(/^(\/(?:ucenter|usercenter)\/student\/course\/study\/[\w-]+\/plan)\/detail\/[\w-]+\/?$/)
+  if (!match || state.row.text.trim() !== title || (yield* nodes(doc, chapter.question, 1)).length) return false
+  const links = yield* query(doc, 'header > span.ico', 40)
+  const back = links.nodes.filter(n => n.visible && !n.disabled && n.text.trim() === '返回章节列表')
+  if (links.truncated || back.length !== 1) return false
+  yield* click(doc, back[0])
+  for (let attempt=0; attempt<8; attempt++) {
+    yield* pause(250)
+    const [fresh] = yield* documents()
+    if (fresh.url === doc.url) continue
+    const current = urlParts(fresh.url)
+    if (current.host !== urlParts(doc.url).host || current.path.replace(/\/$/,'') !== match[1]) return false
+    const found = []
+    let offset = 0
+    while (offset < 400) {
+      const page = yield* query(fresh, chapter.directoryRows, 40, offset)
+      if (!page.nodes.length) break
+      found.push(...page.nodes.filter(n => n.text.trim() === title))
+      if (!page.truncated) {
+        if (found.length > 1) {
+          const videos = []
+          for (const row of found) if (row.selector && (yield* nodes(fresh, child(row,'.icon-shipin'),1)).length) videos.push(row)
+          if (videos.length !== 1) return false
+          return (yield* nodes(fresh, child(videos[0], chapter.directoryDone), 1)).length === 1
+        }
+        return found.length === 1 && !!found[0].selector &&
+          (yield* nodes(fresh, child(found[0], chapter.directoryDone), 1)).length === 1
+      }
+      offset += page.nodes.length
+    }
+    if (offset) return false
+  }
+  return false
+}
+
 function* chapterState() {
   const all = yield* documents()
   for (const document of all) {
-    const active = yield* nodes(document, ':is(' + chapter.rows + ')' + chapter.active, 2)
+    const page = yield* query(document, chapter.tabs, 40)
+    const tabs = page.nodes.filter(n => n.selector && n.visible)
+    const active = tabs.filter(n => n.attributes['aria-selected'] === 'true' || new RegExp(chapter.selectedTab).test(n.attributes.class))
     if (active.length !== 1) continue
     const row = active[0]
-    let done = (yield* nodes(document, child(row, chapter.done), 1)).length > 0
-    if (done && chapter.completionScope === 'tabs') {
-      const tabPage = yield* query(document, chapter.tabs, 40)
-      done = !tabPage.truncated && tabPage.nodes.some(tab => tab.selector === row.selector)
-      if (done && tabPage.nodes.length > 1) {
-        const marked = yield* nodes(document, chapter.tabs + ':has(' + chapter.done + ')', 40)
-        const completed = new Set(marked.map(tab => tab.selector).filter(Boolean))
-        done = tabPage.nodes.every(tab => tab.disabled || completed.has(tab.selector))
-      }
+    const docs = yield* nodes(document, chapter.tabs + ':has(.icon-iconset0387)', 40)
+    const videos = yield* nodes(document, chapter.tabs + ':has(.icon-shipin)', 40)
+    for (const tab of tabs) {
+      if (docs.some(item => item.selector === tab.selector)) tab.resource = 'document'
+      else if (videos.some(item => item.selector === tab.selector)) tab.resource = 'video'
     }
-    return { all, document, row, complete: done, key: stableId([document.url, row.attributes.id, row.text]) }
+    const marked = yield* nodes(document, chapter.tabs + ':has(' + chapter.done + ')', 40)
+    const completed = new Set(marked.map(tab => tab.selector).filter(Boolean))
+    const done = !page.truncated && page.nodes.every(tab => tab.disabled || completed.has(tab.selector))
+    return { all, document, row, tabs, completed, truncated: page.truncated, complete: done, key: stableId([document.url, row.attributes.id, row.text]) }
   }
   return { all, complete: false, key: '' }
 }
 function* readViewer(document, args) {
-  const indicators = yield* nodes(document, viewer.marker, 8)
+  const embeds = (yield* nodes(document, viewer.embedded, 8)).filter(n => n.visible &&
+    (n.attributes.type === 'application/pdf' || /\.pdf(?:[?#]|$)/i.test(n.attributes.src || '')))
+  if (embeds.length > 1) return result('blocked','有多个可见 PDF，未滚动。')
+  if (embeds.length === 1) {
+    const target = embeds[0]
+    if (args.read_only) return result('document','已识别内嵌 PDF。页码由浏览器阅读器显示。',{items:[{
+      id:stableId([document,target.selector]), title:'PDF', kind:'document', resource:'document', status:'embedded', url:'',
+    }]})
+    const amount = Math.max(100, Math.min(1800, Math.floor((target.scroll?.viewport || 640) * 0.8)))
+    const receipt = yield {op:'document.scroll',args:{document,selector:target.selector,amount}}
+    if (!receipt?.ok || !receipt.nativeWheel) return result('reading_unconfirmed','当前阅读器未确认滚动。请检查阅读器，勿重复操作。',{complete:false})
+    return result('document_scrolled','已向内嵌 PDF 发送一次滚动，需核对可见页码，未点击完成学习。',{complete:false})
+  }
+  const indicators = (yield* nodes(document, viewer.marker, 8)).filter(n=>n.visible)
   const viewports = (yield* nodes(document, viewer.viewport, 4)).filter(node => node.visible && node.scroll?.max > 0)
   const buttons = (yield* nodes(document, viewer.next, 4)).filter(node => node.visible && !node.disabled && node.attributes['aria-disabled'] !== 'true')
   const selector = viewer.pageSelect ? yield* one(document, viewer.pageSelect, true) : undefined
@@ -54,7 +107,13 @@ function* readViewer(document, args) {
 }
 export function* readDocument(args) {
   const documentsNow = yield* documents()
+  // Only inspect viewer controls here; lesson tabs are handled by studyFlow.
   for (const document of documentsNow) { const read = yield* readViewer(document, args); if (read) return read }
+  const state = yield* chapterState()
+  if (state.row && state.completed.has(state.row.selector) &&
+      !(yield* nodes(state.document, chapter.media, 4)).some(n => n.visible)) {
+    return result('unit_complete','当前页签已有平台完成标记，没有识别到翻页阅读器。',{title:state.row.text.trim(), complete:true})
+  }
   return result('not_found', '没有识别到支持的课件阅读器。')
 }
 export function* studyFlow(args) {
@@ -62,7 +121,34 @@ export function* studyFlow(args) {
   let previous = '', stagnant = 0, pauses = 0
   for (let step = 0; step < 24; step++) {
     let state = yield* chapterState()
-    if (args.read_only) return result('chapter', '已按当前平台标记复核章节。', { complete: state.complete })
+    if (args.read_only) {
+      const items = (state.tabs || []).map(tab => ({ id: stableId([tab.selector, tab.text]), title: tab.text.trim(), kind: 'task',
+        ...(tab.resource ? {resource:tab.resource} : {}),status: state.completed.has(tab.selector) ? 'complete' : 'unmarked', url: '' }))
+      const media = state.document && (yield* nodes(state.document, 'video, audio', 4)).filter(n => n.visible)
+      const tick = media?.length === 1 && (yield* call('media.read', { document:state.document, selector:media[0].selector }))
+      return result('chapter', tick ? '播放进度（秒）' + Math.floor(tick.current) + '/' + Math.floor(tick.duration) + (tick.paused ? '，已暂停' : '，播放中') + (tick.muted ? '，已静音' : '') : '已核对当前页签。', { title:state.row?.text.trim() || '', items, complete:state.complete })
+    }
+    if (args.target_resource && !args.target_title) return result('blocked','请同时提供目标单元名称和资源类型。')
+    if (args.target_title) {
+      const exact = value => value.replace(/\s+/g, '').normalize('NFKC')
+      const matches = (state.tabs || []).filter(t => exact(t.text) === exact(args.target_title) &&
+        (!args.target_resource || t.resource === args.target_resource))
+      if (state.truncated || matches.length !== 1 || matches[0].disabled) return result('blocked','无法唯一确认指定任务页签，未播放。')
+      const target = matches[0]
+      if (state.completed.has(target.selector)) return result('unit_complete', '指定任务已有平台完成标记。', {title:target.text.trim(),complete:true})
+      if (target.selector !== state.row.selector) {
+        if (step) return result('media_interrupted','活动页签已变化，已暂停。',{complete:false})
+        yield* click(state.document, target)
+        yield* pause(500)
+        continue
+      }
+    }
+    if (!state.row) {
+      for (const document of state.all) {
+        if ((yield* nodes(document, chapter.question, 1)).length) return result('needs_quiz', '当前有章节测验，请先读取题目。', {complete:false})
+      }
+      return result('blocked', '没有唯一活动任务页签，未操作播放器。', {complete:false})
+    }
     if (state.complete) {
       if (args.current_only) return result('chapter_complete', '已观察到当前章节的完成图标。', { complete: true })
       let directoryDocument = state.document, directoryRow = state.row
@@ -86,6 +172,11 @@ export function* studyFlow(args) {
       if (!next) return result('no_next_observed', '当前已读取的目录中没有下一待完成章节；未把未读取条目视为完成。', { complete: true })
       yield* click(directoryDocument, next); yield* pause(250); continue
     }
+    if (state.row && state.completed.has(state.row.selector)) {
+      const next = state.tabs.find(tab => !tab.disabled && !state.completed.has(tab.selector))
+      if (!next || state.truncated) return result('directory_more','未能确认下一个任务。',{complete:false})
+      yield* click(state.document,next); yield* pause(400); continue
+    }
     let mediaTarget
     for (const document of state.all) {
       const media = (yield* nodes(document, chapter.media, 4)).filter(node => node.selector)
@@ -101,9 +192,21 @@ export function* studyFlow(args) {
         yield* checkpoint({ phase: 'media', url: document.url, chapter: state.key })
         yield* call('media.mute', { ...target, muted: args.muted !== false })
         if (media.paused) media = yield* call('media.play', target)
-        for (let wait = 0; wait < 48 && !media.ended; wait++) {
+        // Size the wait to the observed remaining duration, including videos just over 24 min.
+        // Bound the invocation and stop promptly when the player stops advancing.
+        let idle = 0, waits = 48
+        for (let wait = 0; wait < waits && !media.ended; wait++) {
+          const before = media.current
+          if (Number.isFinite(media.duration) && Number.isFinite(before)) {
+            waits = Math.min(120, Math.max(waits, wait + Math.ceil((media.duration - before) / 30) + 2))
+          }
           media = yield* call('media.wait', { ...target, until: 'ended', timeoutMs: 30000 })
           if (['error', 'emptied', 'cancelled'].includes(media.event)) return result('media_interrupted', '媒体状态变化，请重新核对页面。', { complete: false, workflowPending: true })
+          idle = !media.ended && !media.paused && media.event === 'timeout' && media.current <= before + 0.2 ? idle + 1 : 0
+          if (idle >= 2) {
+            if ((yield* nodes(document, chapter.question, 1)).length) return result('needs_quiz','视频未推进，页面有测验，请先核对题目。',{complete:false})
+            return result('stalled','连续两次等待未观察到播放进度，请检查播放器后继续。',{complete:false,workflowPending:true})
+          }
           if (media.paused && !media.ended) {
             // A site quiz or a user pause is not permission to fight the page indefinitely.
             if (++pauses > 1) return result('paused', '媒体再次暂停，请核对弹题、验证或用户操作。', { complete: false, workflowPending: true })
@@ -116,7 +219,17 @@ export function* studyFlow(args) {
       }
       // A media ended event never proves platform completion.
       const mediaUrl = state.document?.url
+      const targetTitle = state.row?.text.trim()
       yield* pause(500); state = yield* chapterState()
+      if (args.target_title) {
+        const candidates = (state.tabs || []).filter(t => t.text.trim() === targetTitle && t.resource !== 'document')
+        const marked = candidates.length === 1 && state.completed.has(candidates[0].selector)
+        if (state.document?.url !== mediaUrl) return result('media_interrupted','页面已变化，未确认原视频完成。',{complete:false})
+        if (marked || (yield* verifyInDirectory(state, targetTitle))) {
+          return result('unit_complete',marked ? '指定视频已有平台完成标记。' : '已在课程目录核实指定单元完成。',{title:targetTitle,complete:true})
+        }
+        return result('awaiting_credit','视频已结束，未确认指定任务完成。请核对课程目录，不要重播。',{complete:false})
+      }
       if (args.current_only && mediaUrl && state.document?.url !== mediaUrl) return result('media_interrupted', '播放后页面已切换，未确认原章节完成。', { complete: false })
       if (state.complete && args.current_only) return result('chapter_complete', '已观察到当前章节的完成图标。', { complete: true })
       if (state.complete) continue
@@ -127,6 +240,7 @@ export function* studyFlow(args) {
       if (chapter.discussion && (yield* nodes(document, chapter.discussion, 1)).length) return result('needs_discussion', '当前有章节讨论，请读取题目与匿名回复样本。', { complete: false })
       if (!args.video_only) {
         const read = yield* readViewer(document, {})
+        if (read && read.status !== 'document_advanced') return read
         if (read?.status === 'document_advanced') {
           const fingerprint = JSON.stringify([document, (yield* nodes(document, viewer.marker, 8)).map(node => [node.text, node.attributes.src])])
           stagnant = fingerprint === previous ? stagnant + 1 : 0; previous = fingerprint
@@ -138,6 +252,7 @@ export function* studyFlow(args) {
       }
     }
     if (readingAdvanced) continue
+    if (args.target_title) return result('awaiting_credit','未确认指定任务完成，不跳到其他页签。',{complete:false})
     let moved = false
     for (const document of state.all) {
       const tabs = (yield* nodes(document, chapter.tabs, 40)).filter(node => node.visible)

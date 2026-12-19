@@ -1,10 +1,37 @@
-import { call, result, stableId } from './host.js'
-import { answerService } from './rules.js'
+import { call, documents, nodes, result, stableId, urlParts } from './host.js'
+import { answerService, paperForURL, paperRules, questions, chapter } from './rules.js'
 import { readBatch } from './questions.js'
 import { reviewSubject } from './answerPlan.js'
 import { session, request, readResponse, readState, writeState, cacheId } from './bank.js'
 
 export function* syncReview() {
+  // The same page hook supplies a short live location to the next Agent round.
+  // Never forward question text, form values, credentials or URL parameters.
+  const [documentNow] = yield* documents()
+  const {host,path} = urlParts(documentNow.url)
+  if (host !== 'www.zjooc.cn') return result('not_applicable')
+  const locator = paperForURL(documentNow.url)
+  const panel = { event:'progress' }
+  if (locator?.stage === 'do' && locator.kind !== 'exam') {
+    const [title] = yield* nodes(documentNow, paperRules.title, 1)
+    const [number] = locator.single ? yield* nodes(documentNow, questions.singleNumber, 1) : []
+    const current = number?.text.match(/^\s*(\d+)/)?.[1]
+    panel.current = '作业作答页 ' + (title?.text.trim().slice(0,100) || '') + (current ? ' 第' + current + '题' : '')
+    panel.hint = '当前已在作答页。填写用 auto_answer，限定题号传 question_range，仅读取用 read_questions。无需查课表。'
+  } else if (/^\/(?:ucenter|usercenter)\/student\/course\/build\/list\/?$/.test(path)) {
+    panel.current = '学生课表'
+    panel.hint = '同时查指定课程的章节和作业可直接 catalog(kind=overview,title=准确课程名)。'
+  } else if (/\/course\/study\/[\w-]+\/plan\/detail\//.test(path)) {
+    const tabs = yield* nodes(documentNow, chapter.tabs, 40)
+    const active = tabs.filter(t => t.visible && t.attributes['aria-selected'] === 'true')
+    if (active.length !== 1) return result('loading','等待活动任务。',{retryAfterMs:3000})
+    panel.current = active[0].text.trim().slice(0,150)
+    panel.hint = '当前在小节内。指定单元用 study(target_title=目录原名)，仅查看进度用 read_only。'
+  } else if (!locator || locator.stage !== 'result' || locator.single) return result('not_applicable')
+  if (panel.current) {
+    yield* call('context.publish',{document:documentNow,json:JSON.stringify(panel)})
+    return result('synced','已同步当前页面位置。',{retryAfterMs:10000})
+  }
   if (!answerService) return result('not_applicable', '该仓库未声明解析同步。')
   const initial = yield* readBatch({ offset: 0, limit: 1 })
   if (initial.error || initial.paper.stage !== 'result' || initial.paper.single) return result('not_applicable', '当前不是可采集的完整解析页。')

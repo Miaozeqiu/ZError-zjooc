@@ -8,6 +8,7 @@ export const login = {
   captcha: '.login_box .forms.code input[name=captchaCode]',
 }
 export const catalog = {
+  overview: { summary: true },
   discover: { host: 'www.zjooc.cn', path: '^/course/?$', rows: '.course-list-content .front-mainss > ul > li > a',
     heading: '.status > p:first-child > span[title]', next: '.course-list-content .jxel-pagination .btn-next' },
   course_info: { host: 'www.zjooc.cn', path: '^/course/[a-zA-Z0-9_-]+/?$', rows: '.course-detail .detail-base-info .right',
@@ -16,8 +17,12 @@ export const catalog = {
   courses: { path: '^/(?:ucenter|usercenter)/student/course/build/list/?$', rows: '.main_list .list-item01',
     heading: '.list_fr > .first > h6', open: '.list_fr button.el-button--primary', openText: '进入学习',
     next: '.jxel-pagination .btn-next' },
-  homework: null,
-  chapters: { rows: directoryLeaves, heading: '', completed: '.complete' },
+  homework: { host: 'www.zjooc.cn', path: '^/(?:ucenter|usercenter)/student/course/study/[\\w-]+/homework/?$',
+    menu: '作业', route: 'homework', rows: '.el-table__body-wrapper .el-table__body > tbody > tr.el-table__row',
+    fixedRows: '.el-table__fixed-right tr.el-table__row',
+    empty: '.el-table__body-wrapper .el-table__empty-text',
+    heading: 'td:first-child .cell', open: 'td .cell button.el-button', openText: '去作业', next: '.jxel-pagination .btn-next' },
+  chapters: { menu: '章节内容', route: 'plan', rows: directoryLeaves, heading: '', completed: '.complete' },
 }
 export const questions = {
   rows: '.common_look_main .questiono-item, .left_container > .question_content', heading: ':is(.questiono-header,.question_title)',
@@ -26,16 +31,18 @@ export const questions = {
   selectedClass: '(?:^|\\s)(?:is-checked|checked|selected|active)(?:\\s|$)',
   visual: 'img,svg,canvas,math,mjx-container,.MathJax', review: '.common_test_correct + .common_test_html',
 }
+const lessonTabs = '.el-tabs__header:has([role="tab"] :is(.iconfont,.icon-shipin,.icon-iconset0387)) [role="tab"]'
 export const chapter = {
   completionScope: 'tabs',
   directoryRows: directoryLeaves,
   directoryActive: '.el-tree-node.is-current > ' + directoryLeaves, directoryDone: '.complete',
-  rows: '.el-tabs__header [role="tab"]', active: '[aria-selected="true"]', done: '.icon-shipin.complete, .complete',
-  tabs: '.el-tabs__header [role="tab"]', selectedTab: '(?:^|\\s)is-active(?:\\s|$)', disabledTab: '(?:^|\\s)is-disabled(?:\\s|$)',
+  rows: lessonTabs, active: '[aria-selected="true"]', done: '.complete',
+  tabs: lessonTabs, selectedTab: '(?:^|\\s)is-active(?:\\s|$)', disabledTab: '(?:^|\\s)is-disabled(?:\\s|$)',
   media: '.contain-video video, video, audio', question: questions.rows,
 }
 export const discussion = null
 export const viewer = {
+  embedded: '.plan-detailvideo .el-tab-pane embed, .plan-detailvideo .el-tab-pane object[type="application/pdf"]',
   next: '.plan-detailvideo .swiper-button-next:not(.swiper-button-disabled), .plan-detailvideo [aria-label="下一页"], .plan-detailvideo [title="下一页"]',
   viewport: '.plan-detailvideo #viewerContainer, .plan-detailvideo .document-viewer, #viewerContainer',
   marker: '.plan-detailvideo [aria-current="page"], #numPages, .swiper-slide-active', pageSelect: '',

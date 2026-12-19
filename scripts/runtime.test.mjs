@@ -150,6 +150,17 @@ test('reads a bounded question batch and fills only the unchanged question, pres
     assert.equal((await execute('answer_questions', { answers: [{ question_id: id, choices: ['A'] }] }, io)).items[0].status, 'stale')
   } finally { io.close() }
 })
+test('精简题目标识不携带地址，页面重载后同题也不能再写入', async () => {
+  const io = paper()
+  try {
+    const id = (await execute('read_questions', {}, io)).questions[0].id
+    assert(id.length < 45 && !id.includes('https'))
+    io.reload()
+    const result = await execute('answer_questions', { answers: [{question_id:id, choices:['A']}] }, io)
+    assert.equal(result.items[0].status, 'stale')
+    assert(!io.events.some(event => event.op === 'document.click'))
+  } finally { io.close() }
+})
 test('completion answers are preflighted as a batch and verified without leaking values', async () => {
   const io = paper(1, true)
   try {
@@ -166,6 +177,67 @@ function videoHost() {
     : '<div class="el-tabs__header"><button role="tab" aria-selected="true" class="is-active">合成视频<span class="icon-shipin"></span></button></div><div class="contain-video"><video></video></div>'
   return host(html, cx ? 'https://mooc1.chaoxing.com/mycourse/studentstudy' : 'https://www.zjooc.cn/course/study/sample/plan/detail/video')
 }
+test('指定单元切到正确视频，忽略笔记页签并避免重播已完成项目', { skip: cx }, async () => {
+  const io = videoHost()
+  const header = io.window.document.querySelector('.el-tabs__header')
+  header.insertAdjacentHTML('beforeend', '<button role="tab" aria-selected="false">单元（2）<i class="icon-shipin"></i></button>')
+  header.insertAdjacentHTML('afterend', '<div class="el-tabs__header"><button role="tab" aria-selected="true">笔记</button></div>')
+  io.onClick = node => {
+    assert.equal(node, header.lastElementChild)
+    header.firstElementChild.setAttribute('aria-selected', 'false')
+    header.firstElementChild.classList.remove('is-active')
+    node.setAttribute('aria-selected', 'true')
+  }
+  io.onMediaEnd = () => header.lastElementChild.querySelector('i').classList.add('complete')
+  try {
+    assert.equal((await execute('study', { read_only: true }, io)).items.length, 2)
+    assert.equal((await execute('study', { target_title: '单元(3)' }, io)).status, 'blocked')
+    for (let i=0; i<2; i++) {
+      const result = await execute('study', { target_title: '单元(2)' }, io)
+      assert.equal(result.status, 'unit_complete')
+      assert.equal(result.title, '单元（2）')
+    }
+    assert.equal(io.events.filter(event => event.op === 'document.click').length, 1)
+    assert.equal(io.events.filter(event => event.op === 'media.play').length, 1)
+    assert.equal((await execute('study', { read_only: true }, io)).complete, false)
+  } finally { io.close() }
+})
+test('结束后页签未刷新时仅接受同课程目录的唯一完成标记', {skip:cx}, async () => {
+  for (const mode of ['unique','duplicate','changed','unmarked']) {
+    const io = videoHost()
+    const root = space+'ucenter/student/course/study/c1/plan'
+    io.navigate(root+'/detail/video')
+    io.window.document.body.insertAdjacentHTML('beforeend','<header><span class="ico">返回章节列表</span></header>')
+    const row = '<div class="el-tree-node__content"><i class="el-tree-node__expand-icon is-leaf"></i><i class="'+(mode==='unmarked'?'':'complete')+'"></i>合成视频</div>'
+    io.onClick = () => io.navigate(mode==='changed'?root.replace('c1','c2'):root, mode==='duplicate'?row+row:row)
+    try {
+      const r = await execute('study',{target_title:'合成视频',current_only:true},io)
+      assert.equal(r.status,mode==='unique'?'unit_complete':'awaiting_credit')
+      assert.equal(io.events.filter(e=>e.op==='media.play').length,1)
+    } finally { io.close() }
+  }
+})
+test('长视频按时长等待，卡住时不耗尽整段视频的等待预算', async () => {
+  for (const stalled of [true,false]) {
+    const io = videoHost()
+    io.state.duration = 1442
+    const executeCommand = io.execute.bind(io)
+    let waits = 0
+    io.execute = (op,args) => {
+      if (op !== 'media.wait') return executeCommand(op,args)
+      waits++
+      if (!stalled) io.state.current = Math.min(io.state.duration,io.state.current + 30)
+      const ended = io.state.current >= io.state.duration
+      if (ended) io.window.document.querySelector('.icon-shipin').classList.add('complete')
+      return {...io.state,ended,event:ended?'ended':'timeout'}
+    }
+    try {
+      const r = await execute('study',{target_title:'合成视频',current_only:true},io)
+      assert.equal(r.status,stalled?'stalled':'unit_complete')
+      assert.equal(waits,stalled?2:49)
+    } finally {io.close()}
+  }
+})
 test('mutes before play and a media ended event alone does not prove chapter completion', async () => {
   const io = videoHost()
   try {
@@ -183,6 +255,34 @@ test('observes the actual completion marker after media events', async () => {
   }
   try { assert.equal((await execute('study', { current_only: true }, io)).status, 'chapter_complete') }
   finally { io.close() }
+})
+test('同名课件与视频按类型区分，内嵌 PDF 不重复滚动、不误报完成', async () => {
+  const io = videoHost()
+  io.window.document.body.innerHTML = '<div class="plan-detailvideo"><div class="el-tabs__header"><button role="tab" aria-selected="true">单元<i class="iconfont icon-iconset0387"></i></button><button role="tab" aria-selected="false">单元<i class="iconfont icon-shipin complete"></i></button></div><div class="el-tab-pane"><embed type="application/pdf" src="https://a.zjooc.cn/doc.pdf?private=example"></div><button>完成学习</button></div>'
+  try {
+    const read = await execute('read_document',{read_only:true},io)
+    assert.equal(read.status,'document')
+    assert(!JSON.stringify(read).includes('private'))
+    assert.equal((await execute('study',{target_title:'单元'},io)).status,'blocked')
+    assert.equal((await execute('study',{target_title:'单元',target_resource:'video'},io)).status,'unit_complete')
+    assert.equal((await execute('read_document',{},io)).status,'reading_unconfirmed')
+    io.nativeWheel = true
+    const r = await execute('study',{target_title:'单元',target_resource:'document'},io)
+    assert.equal(r.status,'document_scrolled')
+    assert.equal(r.complete,false)
+    assert.equal(io.events.filter(e=>e.op==='document.scroll').length,2)
+    assert(!io.events.some(e=>e.op==='document.click'||e.op==='media.play'))
+  } finally {io.close()}
+})
+test('已完成的静态资料无需翻页，不能把带视频的页签当作静态资料', async () => {
+  const io = videoHost()
+  try {
+    io.window.document.querySelector('.icon-shipin').classList.add('complete')
+    assert.equal((await execute('read_document',{read_only:true},io)).status,'not_found')
+    io.window.document.querySelector('video').remove()
+    assert.equal((await execute('read_document',{read_only:true},io)).status,'unit_complete')
+    assert(!io.events.some(e=>e.op==='document.click'))
+  } finally { io.close() }
 })
 test('read-only chapter inspection never starts media or moves a tab', async () => {
   const io = videoHost()
@@ -272,7 +372,7 @@ test('课程重名、按钮禁用或不在学生列表时不误点击退出课�
 test('工具清单只声明已经存在的列表规则和已适配的讨论能力', { skip: cx }, () => {
   const spec = artifact.tools.find(tool => tool.name === 'catalog')
   assert.deepEqual(spec.parameters.properties.kind.enum, Object.keys(catalog).filter(kind => catalog[kind]))
-  assert.deepEqual(spec.parameters.properties.kind.enum, ['discover', 'course_info', 'courses', 'chapters'])
+  assert.deepEqual(spec.parameters.properties.kind.enum, ['overview', 'discover', 'course_info', 'courses', 'homework', 'chapters'])
   assert(!artifact.tools.some(tool => tool.name === 'discussion'))
 })
 test('公开目录仅打开课程详情，详情只读且不会点击参加按钮', { skip: cx }, async () => {
@@ -288,6 +388,100 @@ test('公开目录仅打开课程详情，详情只读且不会点击参加按�
     assert.match(info.items[0].status, /正在开课.*立即参加/)
     assert.equal((await execute('catalog', { kind: 'course_info', open_id: info.items[0].id }, io)).status, 'blocked')
     assert.equal(io.events.filter(event => event.op === 'document.click').length, 1)
+  } finally { io.close() }
+})
+test('课程概览只进准确课程，跨页查找未标记单元，汇总作业但不进入作业', { skip: cx }, async () => {
+  const root = space + 'ucenter/student/course/study/c1/'
+  const io = host('<div class="main_list">' + courseCard('示例课') + courseCard('示例课二') + '</div>', courseListUrl)
+  const menus = '<ul class="course_nav"><li class="el-menu-item">章节内容</li><li class="el-menu-item">作业</li></ul>'
+  const leaves = Array.from({length:41}, (_,i) => '<div class="el-tree-node__content"><i class="el-tree-node__expand-icon is-leaf"></i><i class="' + (i<40?'complete':'') + '"></i>单元' + (i+1) + '</div>').join('')
+  const hw = '<div class="el-table__body-wrapper"><table class="el-table__body"><tbody><tr class="el-table__row"><td><div class="cell">作业甲</div></td><td><div class="cell"><button class="el-button">去作业</button></div></td></tr></tbody></table></div>'
+  const clicks = []
+  io.onClick = node => {
+    const label = node.textContent
+    clicks.push(label)
+    if (label === '进入学习') io.navigate(root+'notice',menus)
+    if (label === '章节内容') io.navigate(root+'plan',menus+leaves)
+    if (label === '作业') io.navigate(root+'homework',menus+hw)
+  }
+  try {
+    assert.equal((await execute('catalog',{kind:'overview',title:'示例'},io)).status,'ambiguous')
+    const overview = await execute('catalog',{kind:'overview',title:'示例课'},io)
+    assert.equal(overview.status,'overview')
+    assert.equal(overview.chapter_total,41)
+    assert.equal(overview.chapter_completed,40)
+    assert.equal(overview.chapters_checked,41)
+    assert.equal(overview.first_unmarked.title,'单元41')
+    assert.equal(overview.homework_total,1)
+    assert.match(overview.message,/“实验报告”0项、“作业”1项、其他0项/)
+    assert.equal(overview.items[0].status,'去作业')
+    assert.deepEqual(clicks,['进入学习','章节内容','作业'])
+    io.navigate(root+'plan',menus+leaves.replace('class="complete"', 'class="iconfont"').replace('class=""','class="complete"'))
+    const partial = await execute('catalog',{kind:'overview'},io)
+    assert.equal(partial.chapters_checked,40)
+    assert.equal(partial.chapter_completed,40)
+    assert.equal(partial.first_unmarked.title,'单元1')
+    io.navigate(root+'plan',menus+leaves.replace('class=""','class="complete"'))
+    const done = await execute('catalog',{kind:'overview'},io)
+    assert.equal(done.chapters_checked,40)
+    assert.equal(done.chapter_completed,41)
+    assert.equal(done.first_unmarked,undefined)
+  } finally { io.close() }
+})
+test('只在作业页有明确空表提示且没有加载遮罩时报告零项', async () => {
+  const io = host('<div class="el-table__body-wrapper"><div class="el-table__empty-text">暂无数据</div></div><div class="el-loading-mask"></div>', space+'ucenter/student/course/study/c1/homework')
+  try {
+    const list = () => execute('catalog',{kind:'homework'},io)
+    assert.equal((await list()).status,'not_found')
+    io.window.document.querySelector('.el-loading-mask').remove()
+    assert.equal((await list()).total,0)
+    io.window.document.querySelector('.el-table__empty-text').remove()
+    assert.equal((await list()).status,'not_found')
+  } finally { io.close() }
+})
+test('课程公告自动切换作业列表，仅点击目标行去作业，保留已交作业', async () => {
+  const root = space + 'ucenter/student/course/study/c1/'
+  const io = host('<ul class="course_nav"><li class="el-menu-item">作业</li><li class="el-menu-item">考试</li></ul>', root+'notice')
+  const row = (title, action) => '<tr class="el-table__row"><td><div class="cell">'+title+'</div></td><td><div class="cell"><button class="el-button">'+action+'</button></div></td></tr>'
+  const html = '<div class="el-table__body-wrapper"><table class="el-table__body"><tbody>'+row('第一份','去作业')+row('第二份','撤回重做')+'</tbody></table></div>'
+  const clicks = []
+  io.onClick = node => {
+    clicks.push(node.textContent)
+    if (node.textContent === '作业') io.navigate(root+'homework', html)
+  }
+  try {
+    const list = await execute('catalog', { kind: 'homework' }, io)
+    assert.deepEqual(list.items.map(i => i.title), ['第一份', '第二份'])
+    assert.equal((await execute('catalog', { kind: 'homework', open_id: list.items[1].id }, io)).status, 'blocked')
+    assert.equal((await execute('catalog', { kind: 'homework', open_id: list.items[0].id }, io)).status, 'opened')
+    io.window.document.querySelector('button').textContent = '已提交'
+    assert.equal((await execute('catalog', { kind: 'homework', open_id: list.items[0].id }, io)).status, 'ambiguous')
+    assert.deepEqual(clicks, ['作业','去作业'])
+  } finally { io.close() }
+})
+test('固定列必须逐行对应，点击可见副本一次，错行和重复项都拒绝', async () => {
+  const table = name => '<table class="el-table__body"><tbody><tr class="el-table__row"><td><div class="cell">'+name+'</div></td><td><div class="cell"><button class="el-button">去作业</button></div></td></tr></tbody></table>'
+  const io = host('<div class="el-table__body-wrapper">'+table('作业甲')+'</div><div class="el-table__fixed-right">'+table('作业乙')+'</div>', space+'ucenter/student/course/study/abc/homework')
+  try {
+    const list = await execute('catalog', { kind:'homework' }, io)
+    assert.equal(list.total, 1)
+    const open = () => execute('catalog', { kind:'homework', open_id:list.items[0].id }, io)
+    assert.equal((await open()).status, 'blocked')
+    const fixed = io.window.document.querySelector('.el-table__fixed-right')
+    fixed.innerHTML = table('作业甲')+table('作业甲')
+    assert.equal((await open()).status, 'blocked')
+    fixed.innerHTML = table('作业甲')
+    io.onClick = button => assert.equal(button.closest('.el-table__fixed-right'), fixed)
+    assert.equal((await open()).status, 'opened')
+    assert.equal(io.events.filter(e=>e.op==='document.click').length,1)
+  } finally { io.close() }
+})
+test('课程菜单只允许切到同一门课，错课后不读也不重放', async () => {
+  const io = host('<div class="course_nav"><li class="el-menu-item">章节内容</li></div>', space + 'ucenter/student/course/study/a/notice')
+  io.onClick = () => io.navigate(space + 'ucenter/student/course/study/b/plan', '<div class="el-tree-node__content"><i class="el-tree-node__expand-icon is-leaf"></i>其他课</div>')
+  try {
+    assert.equal((await execute('catalog', { kind: 'chapters' }, io)).status, 'blocked')
+    assert.equal(io.events.filter(e=>e.op==='document.click').length,1)
   } finally { io.close() }
 })
 test('read-only inspection of a completed chapter also cannot navigate', async () => {
@@ -374,6 +568,22 @@ test('a truncated tab list cannot prove the whole section complete', { skip: cx 
   try { assert.equal((await execute('study', { read_only: true }, io)).complete, false) }
   finally { io.close() }
 })
+test('单题页识别作业名和题号，后台不读答案，列表误调用不再跳转', {skip:cx}, async () => {
+  const io = host('<div class="top_title"><p>合成作业</p></div><div class="left_container"><div class="question_title"><p>2.</p></div><div class="question_content"><div class="question_title"><span>合成填空题</span></div><div class="blanks_box"><input value="不应出现在状态中"></div></div></div><ul class="index_box"><li>1</li><li>2</li><li>3</li></ul>',space+'ucenter/student/course/study/c1/singleQuestion/do/h1?from=internal')
+  try {
+    await execute('sync_review',{},io)
+    const context = io.events.find(event=>event.op==='context.publish').args.json
+    assert.match(context,/合成作业 第2题/)
+    assert(!context.includes('internal') && !context.includes('不应出现在状态中'))
+    assert(!io.events.some(e=>e.op==='document.value'||e.op.startsWith('service.')))
+    const current = await execute('catalog',{kind:'homework'},io)
+    assert.equal(current.status,'assignment')
+    assert.equal(current.current_number,2)
+    const q = await execute('read_questions',{},io)
+    assert.deepEqual([q.single_page,q.current_number,q.total,q.next_offset],[true,2,3,-1])
+    assert(!io.events.some(e=>e.op==='document.click'))
+  } finally { io.close() }
+})
 test('automatic answering queries the bank and publishes actual progress without a model round trip', async () => {
   const io = paper(6)
   io.bankRows = [{ id: 7, answer: '选项一' }]
@@ -381,6 +591,8 @@ test('automatic answering queries the bank and publishes actual progress without
     const done = await execute('auto_answer', { limit: 2, use_model: false }, io)
     assert.equal(done.items.length, 2)
     assert(done.items.every(item => item.status === 'verified' && item.source === 'bank'))
+    assert.deepEqual(done.items.map(item => item.actual.choices), [['A'], ['A']])
+    assert.deepEqual(io.events.filter(e=>e.op==='service.session').map(e=>e.args.interactive), [false])
     assert(io.publications.some(update => update.phase === 'read' && update.questions.length === 2))
     assert(io.publications.some(update => update.phase === 'result' && update.questions[0].actual.choices[0] === 'A'))
     assert(!io.events.some(event => event.op === 'model.generate'))
@@ -409,7 +621,8 @@ test('model fallback receives only unresolved questions in the current batch', a
     const [request] = io.events.filter(event => event.op === 'model.generate')
     assert.equal(request.args.role, 'agent')
     assert.equal(request.args.disableThinking, true)
-    assert.equal(JSON.parse(request.args.prompt).length, 2)
+    assert.deepEqual(JSON.parse(request.args.prompt).map(row => row.id), ['q1','q2'])
+    assert(!request.args.prompt.includes('https://'))
     assert(!request.args.prompt.includes('合成测试题目 3'))
   } finally { io.close() }
 })
@@ -428,6 +641,7 @@ test('cancelled bank login or account changes never continue filling', { skip: c
   const io = paper(); io.authenticated = false
   try {
     await assert.rejects(execute('auto_answer', {}, io), /login_cancelled/)
+    assert.deepEqual(io.events.filter(e=>e.op==='service.session').map(e=>e.args.interactive), [false,true])
     assert(!io.events.some(event => event.op === 'document.click' || event.op === 'knowledge.search' || event.op === 'model.generate'))
   } finally { io.close() }
 })
