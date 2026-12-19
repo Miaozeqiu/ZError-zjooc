@@ -67,14 +67,25 @@ function* readViewer(document, args) {
   if (embeds.length > 1) return result('blocked','有多个可见 PDF，未滚动。')
   if (embeds.length === 1) {
     const target = embeds[0]
-    if (args.read_only) return result('document','已识别内嵌 PDF。页码由浏览器阅读器显示。',{items:[{
+    const hint = target.scroll?.pdfPageHint
+    const paging = Number.isInteger(hint) && hint >= 1 && hint <= 9999
+    if (args.read_only) return result('document',paging ? '已识别内嵌 PDF。可用 page 指定页码。链接定位在第' + hint + '页，实际页码以阅读器为准。' : '已识别内嵌 PDF。页码由浏览器阅读器显示。',{items:[{
       id:stableId([document,target.selector]), title:'PDF', kind:'document', resource:'document', status:'embedded', url:'',
     }]})
     const amount = Math.max(100, Math.min(1800, Math.floor((target.scroll?.viewport || 640) * 0.8)))
+    if (paging || args.page != null) {
+      if (!paging) return result('reading_unconfirmed','当前宿主或课件不支持按页定位，未操作。',{complete:false})
+      const pdfPage = args.page ?? (hint + 1)
+      if (pdfPage > 9999) return result('reading_unconfirmed','超过页码范围，未操作。',{complete:false})
+      const page = yield {op:'document.scroll',args:{document,selector:target.selector,amount,pdfPage}}
+      if (!page?.ok || page.pdfPage !== pdfPage) return result('reading_unconfirmed','未确认阅读器定位请求，不重试。',{complete:false})
+      return result('document_page_requested',(page.dispatched ? '已请求打开' : '链接已指向') + '第' + pdfPage + '页，请核对阅读器实际页码。未点击完成学习。',{complete:false})
+    }
     const receipt = yield {op:'document.scroll',args:{document,selector:target.selector,amount}}
     if (!receipt?.ok || !receipt.nativeWheel) return result('reading_unconfirmed','当前阅读器未确认滚动。请检查阅读器，勿重复操作。',{complete:false})
     return result('document_scrolled','已向内嵌 PDF 发送一次滚动，需核对可见页码，未点击完成学习。',{complete:false})
   }
+  if (args.page != null) return null
   const indicators = (yield* nodes(document, viewer.marker, 8)).filter(n=>n.visible)
   const viewports = (yield* nodes(document, viewer.viewport, 4)).filter(node => node.visible && node.scroll?.max > 0)
   const buttons = (yield* nodes(document, viewer.next, 4)).filter(node => node.visible && !node.disabled && node.attributes['aria-disabled'] !== 'true')

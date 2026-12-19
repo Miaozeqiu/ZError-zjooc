@@ -271,6 +271,18 @@ test('同名课件与视频按类型区分，内嵌 PDF 不重复滚动、不误
     assert.equal(r.status,'document_scrolled')
     assert.equal(r.complete,false)
     assert.equal(io.events.filter(e=>e.op==='document.scroll').length,2)
+    assert.equal((await execute('read_document',{page:3},io)).status,'reading_unconfirmed')
+    io.pdfPageHint = 3
+    assert.equal((await execute('read_document',{read_only:true,page:9},io)).status,'document')
+    assert.equal(io.events.filter(e=>e.op==='document.scroll').length,2)
+    const next = await execute('read_document',{},io)
+    assert.equal(next.status,'document_page_requested')
+    assert.equal(next.complete,false)
+    assert.match(next.message,/第4页/)
+    const exact = await execute('read_document',{page:2},io)
+    assert.equal(exact.status,'document_page_requested')
+    assert.match(exact.message,/第2页/)
+    assert.deepEqual(io.events.filter(e=>e.op==='document.scroll').slice(-2).map(e=>e.args.pdfPage),[4,2])
     assert(!io.events.some(e=>e.op==='document.click'||e.op==='media.play'))
   } finally {io.close()}
 })

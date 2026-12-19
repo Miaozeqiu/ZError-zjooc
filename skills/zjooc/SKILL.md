@@ -21,6 +21,7 @@ license: MIT
 - 用户要求作答时使用 `browser_site_zjooc__auto_answer`，每批最多四题，按回执的 `assignment_id` 与 `next_offset` 续批；用户限定题号时传 `question_range={start,end}`，不得扩大范围。只读使用 `browser_site_zjooc__read_questions`（最多八题）；手工核实后的答案可用 `browser_site_zjooc__answer_questions` 填写并回读。实填状态自动显示在软件题目面板；`verified` 仅表示实填一致，不表示答案正确或已交卷。
 - 在作答页直接读题或作答，不回课表。单题页的 `single_page=true` 表示只处理 `current_number`，此时 `next_offset=-1` 仅表示本页结束。已验证的 `actual` 是网页实填结果，不再重复读取。
 - 页面位置同步和解析采集由 `sync_review` 页面自动任务执行，无需 Agent 轮询。只使用完整且可靠的官方答案；不上传个人作答、分数或学生资料。后台不弹登录、不调用模型；题库未登录时由作答工具请求应用登录。
+- 课件用 `read_document`。Windows 支持定位的 PDF 可用 `page` 指定页码，实际页码以阅读器显示为准。未观察到翻页时不要重复操作，也不点击完成学习。
 - 当前章节使用 `browser_site_zjooc__study`。只学指定单元时传目录原名 `target_title`，工具核对页签并跳过已有完成标记的内容。`read_only=true` 只复核，`current_only=true` 限定当前小节，`video_only=true` 限定媒体。一次调用等待视频事件并检查平台标记，不反复查询播放进度。遇到测验或讨论交回 Agent 处理，再继续原用户范围。
 - 返回 `workflowPending=true` 时保留了检查点。恢复先重新读页面，不重放旧 DOM 定位。发布结果不明时不自动再次发送。
 

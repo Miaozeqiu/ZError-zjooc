@@ -70,7 +70,7 @@ export function host(html, url) {
               selector: locator(node), index: offset + index + 1, tag: node.tagName.toLowerCase(),
               text: node.type === 'password' || node.hasAttribute('data-zerror-private') || node.tagName === 'TEXTAREA' ? '' : node.textContent.slice(0, 2048),
               visible: visible(node), disabled: node.disabled || false, checked: node.checked || false, selected: node.selected || false,
-              choice: ['radio', 'checkbox'].includes(node.type) && /^[A-Z]$/.test(node.value) ? node.value : '', hasValue: Boolean(node.value), valueIsTrue: node.type === 'hidden' && /^(1|true)$/i.test(node.value), scroll: { top: 0, max: 0, viewport: 100 },
+              choice: ['radio', 'checkbox'].includes(node.type) && /^[A-Z]$/.test(node.value) ? node.value : '', hasValue: Boolean(node.value), valueIsTrue: node.type === 'hidden' && /^(1|true)$/i.test(node.value), scroll: { top: 0, max: 0, viewport: 100, pdfPageHint:io.pdfPageHint },
               attributes: Object.fromEntries(['id', 'class', 'type', 'name', 'role', 'href', 'src', 'alt', 'title', 'aria-label', 'aria-checked', 'aria-selected', 'aria-disabled', 'placeholder'].map(key => [key, node.getAttribute(key) || ''])),
             })), total: all.length, truncated: all.length > offset + args.limit }
           } else if (!node && !op.startsWith('media.')) result = { ok: false, reason: 'not_found' }
@@ -84,6 +84,7 @@ export function host(html, url) {
           } else if (op === 'document.value') result = node.type === 'password' || node.hasAttribute('data-zerror-private') ? { ok: false, reason: 'private_input' } : { ok: true, value: node.value || '' }
           else if (op === 'document.compare') result = node.type === 'password' || node.hasAttribute('data-zerror-private') ? { ok: false, reason: 'private_input' } : { ok: true, matches: node.value === args.text }
           else if (op === 'document.click') { node.click(); io.onClick(node); result = { ok: true, dispatched: true } }
+          else if (op === 'document.scroll' && args.pdfPage && io.pdfPageHint) result = { ok:true, dispatched:args.pdfPage !== io.pdfPageHint, pdfPage:args.pdfPage }
           else if (op === 'document.scroll' || op === 'document.select') result = { ok: true, nativeWheel: io.nativeWheel === true }
           else if (op === 'media.read') result = { ...state }
           else if (op === 'media.mute') { state.muted = args.muted; result = { ...state } }

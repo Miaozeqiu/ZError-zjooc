@@ -1,6 +1,6 @@
 # 章节工作流
 
-同一小节可能包含同名视频和 PDF。目录与任务页签中的 `resource` 标明 `video` 或 `document`，按原名与 `target_resource` 一起定位。内嵌 PDF 使用浏览器自己的阅读器，`document_scrolled` 代表已发送滚轮事件，需要核对可见页码才能判断阅读位置。不要因滚动或阅读器打开而点击“完成学习”。
+同一小节可能包含同名视频和 PDF。目录与任务页签中的 `resource` 标明 `video` 或 `document`，按原名与 `target_resource` 一起定位。内嵌 PDF 使用浏览器自己的阅读器。在 Windows 上用 `read_document({page:2})` 定位到指定页，不传 page 时按链接中的位置前进一页。链接位置可能与手动翻页后的实际位置不同。`document_page_requested` 仅说明已请求定位，`document_scrolled` 代表已发送滚轮事件，需要核对可见页码才能判断阅读位置。不要因滚动或阅读器打开而点击“完成学习”。
 
 目录点击后播放器可能默认显示同组第一项。只推进指定单元时，将目录原名作为 `target_title` 传入。只有唯一匹配的任务页签可播放。`unit_complete` 仅证明该项已有平台标记，不能推断整组完成。
 

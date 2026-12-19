@@ -17,7 +17,7 @@ npm run dev
 
 工具使用 `browser_site_zjooc__` 前缀。登录用 `login`，学生课表、章节、作业和公开课用 `catalog`，章节与课件用 `study`、`read_document`，作业用 `read_questions`、`answer_questions`、`auto_answer`。后台运行 `sync_review`。本站暂未提供讨论发布工具。
 
-查课程进度和作业可从学生课表直接调用 `catalog(kind="overview", title="准确课名")`。返回整个目录有完成标记的叶子数及总数，不将首屏条数当作总进度。目录中的同名视频与文档按 `id` 选择，进入小节后用 `target_title` 和 `target_resource` 核对页签。播放器结束后核对页面或同课程目录的完成标记。Windows 内嵌 PDF 需要支持原生滚轮的宿主，旧版未确认滚动时会停止。
+查课程进度和作业可从学生课表直接调用 `catalog(kind="overview", title="准确课名")`。返回整个目录有完成标记的叶子数及总数，不将首屏条数当作总进度。目录中的同名视频与文档按 `id` 选择，进入小节后用 `target_title` 和 `target_resource` 核对页签。播放器结束后核对页面或同课程目录的完成标记。Windows 支持用 `read_document({page:2})` 定位同一份内嵌 PDF。请以阅读器实际显示的页码为准。
 
 读题、填答和复核按小批次进行，实填状态同步到软件题目面板。`auto_answer` 依次使用官方解析、本机解析缓存、登录题库、本地题库和模型；`sync_review` 由运行包声明为页面自动任务，打开解析页后分批采集，只有全部题目可靠时才上传一次完整副本。应用账号令牌由通用宿主注入，脚本和 Agent 均不可读取。未知、含图、截断或混淆字体题目保留给 Agent 核对，不保存、交卷或伪造完成状态。详见 [作答边界](skills/zjooc/references/homework.md)。原生浏览器仍需实站回归；本仓库 CI 负责编译契约及确定性流程样例。
 

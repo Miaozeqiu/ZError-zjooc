@@ -34,8 +34,8 @@ export const tools = [
     { total: integer(0, 10000), answers: { ...array(object({ question_id: text, source: text, choices: array(text, 16), blanks: array(text, 16) }, ['question_id']), 8), minItems: 1 } }, ['answers'], [...read, ...click, 'document.fill', 'document.compare', 'questions.publish']),
   tool('study', '章节学习。传目录原名 target_title 和资源类型 target_resource 精确选择同名视频或课件。read_only 只读任务标记和视频进度。current_only 限当前组。跳过已完成内容，等待事件后核对平台标记，遇测验或讨论交回 Agent。',
     { read_only: flag, current_only: flag, target_title: text, target_resource: {type:'string',enum:['video','document']}, video_only: flag, muted: flag }, [], [...read, ...wait, ...click, 'document.scroll', 'document.select', 'media.read', 'media.play', 'media.mute', 'media.wait', 'workflow.checkpoint']),
-  tool('read_document', '读取或推进当前 PDF、PPT、图书阅读器的真实下一页、页面选择或滚动控件。read_only=true 仅观察。停留要求和任务完成以平台为准，不伪造阅读统计。',
-    { read_only: flag }, [], [...read, ...wait, ...click, 'document.scroll', 'document.select']),
+  tool('read_document', '查看或推进当前课件。read_only=true 仅观察。支持定位的内嵌 PDF 可传 page 指定页码，不传则按链接页码前进一页。须核对阅读器实际页码，不把翻页当作任务完成。',
+    { read_only: flag, page:integer(1,9999) }, [], [...read, ...wait, ...click, 'document.scroll', 'document.select']),
   tool('discussion', '读取当前章节讨论题目和最多六条匿名回复。用户已要求回复时，由 Agent 独立组织正文，再携带当前 discussion_id 和 reply 调用；发布后回读，结果不明时不自动重发。',
     { discussion_id: text, reply: text }, [], [...read, ...wait, ...click, 'document.fill', 'document.compare', 'workflow.checkpoint']),
 ].filter(tool => tool.name !== 'discussion' || discussion)
